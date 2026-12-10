@@ -42,11 +42,13 @@ When mounting a widget instance, `<McpAppFrame />` creates a fresh 128-bit hexad
 2. The host parses the envelope and checks `envelope.nonce === activeMountNonce` using constant-time string comparison.
 3. Messages failing either check are dropped or logged as `UnauthorizedWidgetCapability` (`-32003`) without reaching tool execution.
 
-## 4. Capability Whitelisting and Prototype Pollution Protection
+## 4. Capability Whitelisting, Schema Enforcement, and Prototype Pollution Protection
 
 - Every `ui/call-tool` request checks that the requested tool name is explicitly listed in the parent tool's `_meta.ui.permissions` (`call-tool:<name>`) AND that the target tool's visibility allows `"app"` callers.
-- Incoming parameter trees are scanned recursively using `Object.keys` / `Object.getOwnPropertyNames` (and raw JSON key checks) for `__proto__`, `constructor`, and `prototype`. Any match aborts execution with `-32005 PrototypePollutionRejected`.
+- Tool arguments are validated at runtime against the server's registered JSON Schema (`required`, `type`, `enum`, bounds, and `additionalProperties`). Invalid arguments fail before reaching execution with `-32602 InvalidParams`.
+- Incoming parameter trees are scanned recursively using `Object.getOwnPropertyNames` (and raw JSON key checks) for `__proto__`, `constructor`, and `prototype`. Any match aborts execution with `-32005 PrototypePollutionRejected`.
 
-## 5. External Link Sanitization
+## 5. External Link Sanitization and SSRF Proxy Guard
 
-`ui/open-link` accepts only `http:` and `https:` URLs parsed through the standard `URL` constructor. Any `javascript:`, `data:`, `vbscript:`, or `file:` URI is rejected with `-32004 UnsafeNavigationOrCspViolation` and logged in the Security Telemetry pane.
+- `ui/open-link` accepts only `http:` and `https:` URLs parsed through the standard `URL` constructor. Any `javascript:`, `data:`, `vbscript:`, or `file:` URI is rejected with `-32004 UnsafeNavigationOrCspViolation` and logged in the Security Telemetry pane.
+- The `/api/mcp/proxy` route used for connecting external HTTP MCP servers restricts protocols to `http:` and `https:` and blocks private RFC1918 networks, link-local cloud metadata addresses (`169.254.169.254`), and loopback hosts in cloud deployments.

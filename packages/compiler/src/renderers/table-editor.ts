@@ -18,6 +18,7 @@ export function renderTableEditorWidget(opts: CompileWidgetOptions): string {
     <div class="mcp-footer">
       <span id="te-feedback">Edit fields and submit back through the capability-checked bridge.</span>
       <div class="mcp-actions">
+        <button id="btn-te-attach" type="button" class="mcp-btn">Attach to Prompt</button>
         <button id="btn-te-chat" type="button" class="mcp-btn">Send to Chat</button>
         <button id="btn-te-submit" type="button" class="mcp-btn mcp-btn-primary">Submit Action</button>
       </div>
@@ -178,6 +179,18 @@ export function renderTableEditorWidget(opts: CompileWidgetOptions): string {
         document.getElementById('te-feedback').textContent = (res && res.content && res.content[0]) ? res.content[0].text : 'Payload accepted by MCP server.';
       }).catch(function (err) {
         document.getElementById('te-feedback').textContent = 'Error: ' + err.message;
+      });
+    });
+
+    document.getElementById('btn-te-attach').addEventListener('click', function () {
+      app.updateModelContext([
+        {
+          type: 'text',
+          label: cfg.appName,
+          text: JSON.stringify(state)
+        }
+      ]).then(function () {
+        document.getElementById('te-feedback').textContent = 'Attached current payload to next chat prompt.';
       });
     });
 

@@ -72,6 +72,65 @@ export function validateExternalUrl(rawUrl: string): URL {
   return parsed;
 }
 
+function isPrivateOrMetadataHost(hostname: string, allowLoopback: boolean): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === 'metadata.google.internal' || lower === 'metadata') {
+    return true;
+  }
+  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]') {
+    return !allowLoopback;
+  }
+
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10) return true;
+    if (a === 127) return !allowLoopback;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+
+  if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Validates external HTTP MCP server URLs used by server-side proxies against SSRF.
+ */
+export function validateProxyTargetUrl(rawUrl: string, allowLoopback: boolean): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new McpUiRpcError(
+      MCPUI_ERROR_CODES.INVALID_PARAMS,
+      `Invalid MCP endpoint URL: ${rawUrl}`,
+    );
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new McpUiRpcError(
+      MCPUI_ERROR_CODES.UNSAFE_NAVIGATION_OR_CSP,
+      `Blocked unsupported MCP proxy protocol "${parsed.protocol}"`,
+    );
+  }
+
+  if (isPrivateOrMetadataHost(parsed.hostname, allowLoopback)) {
+    throw new McpUiRpcError(
+      MCPUI_ERROR_CODES.UNSAFE_NAVIGATION_OR_CSP,
+      `Blocked proxy request to restricted host "${parsed.hostname}"`,
+    );
+  }
+
+  return parsed;
+}
+
 function sanitizeCspOrigins(origins: string[] | undefined, allowWs: boolean): string[] {
   if (!origins || origins.length === 0) return [];
   const valid: string[] = [];
@@ -152,7 +211,10 @@ function escapeHtmlAttr(value: string): string {
  * Strips any untrusted CSP meta tags from widget HTML and injects the host's CSP
  * plus the ephemeral per-mount session nonce bootstrap script.
  */
-export function injectHardenedHead(html: string, options: HardenedHeadOptions): string {
+export function injectHardenedHeadWithDetails(
+  html: string,
+  options: HardenedHeadOptions,
+): { html: string; cspPolicy: string } {
   const cleaned = html.replace(
     /<meta\b[^>]*http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>/gi,
     '',
@@ -170,13 +232,20 @@ export function injectHardenedHead(html: string, options: HardenedHeadOptions): 
     `<script>window.__MCPUI_BOOTSTRAP__=${bootstrapPayload};</script>`,
   ].join('\n');
 
+  let finalHtml: string;
   if (/<head[^>]*>/i.test(cleaned)) {
-    return cleaned.replace(/<head[^>]*>/i, (match) => `${match}\n${injectedBlock}`);
+    finalHtml = cleaned.replace(/<head[^>]*>/i, (match) => `${match}\n${injectedBlock}`);
+  } else if (/<html[^>]*>/i.test(cleaned)) {
+    finalHtml = cleaned.replace(/<html[^>]*>/i, (match) => `${match}\n<head>\n${injectedBlock}\n</head>`);
+  } else {
+    finalHtml = `<!DOCTYPE html>\n<html>\n<head>\n${injectedBlock}\n</head>\n<body>\n${cleaned}\n</body>\n</html>`;
   }
-  if (/<html[^>]*>/i.test(cleaned)) {
-    return cleaned.replace(/<html[^>]*>/i, (match) => `${match}\n<head>\n${injectedBlock}\n</head>`);
-  }
-  return `<!DOCTYPE html>\n<html>\n<head>\n${injectedBlock}\n</head>\n<body>\n${cleaned}\n</body>\n</html>`;
+
+  return { html: finalHtml, cspPolicy };
+}
+
+export function injectHardenedHead(html: string, options: HardenedHeadOptions): string {
+  return injectHardenedHeadWithDetails(html, options).html;
 }
 
 /**

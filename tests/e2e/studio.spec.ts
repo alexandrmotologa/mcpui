@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test.describe('mcpui Live Host Studio - Full End-to-End Verification', () => {
-  test('exercises all 5 MCP Apps, theme sync, security probes, and multi-viewport responsiveness', async ({
+  test('exercises all 5 MCP Apps, aux-pane, model context pills, slash commands, security probes, and responsive reflow', async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -23,6 +23,10 @@ test.describe('mcpui Live Host Studio - Full End-to-End Verification', () => {
     await expect(invoiceFrame.locator('#inv-title')).toContainText('INV-9042');
     await expect(page.getByText('ui/initialize').first()).toBeVisible();
 
+    // Test ui/update-model-context (Attach to Prompt pill) + slash command
+    await invoiceFrame.locator('#btn-attach-inv').click();
+    await expect(page.locator('.context-pill').first()).toContainText('Invoice INV-9042');
+
     // Approve invoice inside iframe -> verify server mutation and chat turn
     await invoiceFrame.locator('#btn-approve').click();
     await expect(invoiceFrame.locator('#inv-status')).toHaveText('APPROVED');
@@ -34,14 +38,24 @@ test.describe('mcpui Live Host Studio - Full End-to-End Verification', () => {
     await expect(page.getByText('ui/notifications/host-context-changed').first()).toBeVisible();
     await page.getByRole('button', { name: 'Dark Tech' }).click();
 
-    // 3. Launch Postgres Cohort Explorer (App #2) and drill into a cohort
-    await page.getByRole('button', { name: 'SQL Cohorts' }).click();
+    // 3. Use slash command /cohorts with attached model context pill
+    await page.locator('#chat-prompt-input').fill('/');
+    await expect(page.getByRole('listbox', { name: 'Slash commands' })).toBeVisible();
+    await page.getByRole('button', { name: '/cohorts SQL Cohorts' }).click();
+
     const sqlFrame = page.frameLocator('iframe[sandbox="allow-scripts"]').nth(1);
     await expect(sqlFrame.locator('#sql-count')).toContainText('5 cohorts');
+    await expect(page.getByText('Context: Invoice INV-9042').first()).toBeVisible();
     await sqlFrame.getByRole('button', { name: 'Drill Down' }).first().click();
     await expect(page.getByText('[query_cohort_breakdown]').first()).toBeVisible();
 
-    // 4. Launch Multi-Slot Appointment Scheduler (App #3) and reserve a slot
+    // 4. Dock SQL Cohort Explorer to Aux Pane and return inline
+    await page.getByRole('button', { name: 'Dock to Aux Pane' }).nth(1).click();
+    await expect(page.getByRole('region', { name: 'Docked Aux Pane' })).toBeVisible();
+    await page.getByRole('button', { name: 'Return Inline' }).first().click();
+    await expect(page.getByRole('region', { name: 'Docked Aux Pane' })).toHaveCount(0);
+
+    // 5. Launch Appointments (App #3) and reserve a slot
     await page.getByRole('button', { name: 'Appointments' }).click();
     const calFrame = page.frameLocator('iframe[sandbox="allow-scripts"]').nth(2);
     await expect(calFrame.locator('#cal-slots button:not(:disabled)').first()).toBeVisible();
@@ -50,7 +64,7 @@ test.describe('mcpui Live Host Studio - Full End-to-End Verification', () => {
     await expect(calFrame.locator('#cal-status')).toHaveText('BOOKED');
     await expect(page.getByText('[book_appointment]').first()).toBeVisible();
 
-    // 5. Launch PR Security Diff Reviewer (App #4) and approve PR
+    // 6. Launch PR Security Diff Reviewer (App #4) and approve PR
     await page.getByRole('button', { name: 'PR Diff Review' }).click();
     const prFrame = page.frameLocator('iframe[sandbox="allow-scripts"]').nth(3);
     await expect(prFrame.locator('#pr-title')).toContainText('#42');
@@ -58,29 +72,42 @@ test.describe('mcpui Live Host Studio - Full End-to-End Verification', () => {
     await expect(prFrame.locator('#pr-status')).toHaveText('APPROVED');
     await expect(page.getByText('[submit_pr_review]').first()).toBeVisible();
 
-    // 6. Security Bench: execute all 4 probes + in-iframe isolation probe
+    // 7. Security Bench: execute all 5 probes (-32003, -32005, -32004, -32602) + isolation probe
     await page.getByRole('tab', { name: 'Security Bench' }).click();
     await page.getByRole('button', { name: 'Test Unauthorized Tool (-32003)' }).click();
     await page.getByRole('button', { name: 'Test Forged Nonce (-32003)' }).click();
     await page.getByRole('button', { name: 'Test __proto__ Payload (-32005)' }).click();
     await page.getByRole('button', { name: 'Test javascript: URI (-32004)' }).click();
+    await page.getByRole('button', { name: 'Test Invalid Params (-32602)' }).click();
 
     await expect(page.getByText('Blocked -32003').first()).toBeVisible();
     await expect(page.getByText('Blocked -32005').first()).toBeVisible();
     await expect(page.getByText('Blocked -32004').first()).toBeVisible();
+    await expect(page.getByText('Blocked -32602').first()).toBeVisible();
 
     await page.getByRole('button', { name: 'Run In-Iframe Isolation Check' }).click();
     await expect(prFrame.locator('#sandbox-probe-banner')).toContainText('parentDOMBlocked=true');
     await expect(prFrame.locator('#sandbox-probe-banner')).toContainText('cookiesIsolated=true');
 
-    // 7. Launch Custom Schema Builder (App #5), switch preset, compile, and mount
+    // 8. Source & CSP tab shows injected default-src 'none' policy and hardened source
+    await page.getByRole('tab', { name: 'Source & CSP' }).click();
+    await expect(page.getByText("default-src 'none'").first()).toBeVisible();
+
+    // 9. Custom Schema Builder live preview + mount
     await page.getByRole('tab', { name: 'Custom Schema Builder' }).click();
+    await expect(page.getByText('Live Sandboxed Preview')).toBeVisible();
     await page.getByRole('button', { name: 'Release Gate Form' }).click();
     await expect(page.getByText('Layout: table-editor').first()).toBeVisible();
     await page.getByRole('button', { name: 'Mount in Chat Simulator' }).click();
     await expect(page.getByText('ui://ops/release-gate').first()).toBeVisible();
 
-    // 8. Check zero button text wrapping & zero horizontal overflow across 1440px, 768px, 375px, and 320px
+    // 10. URL deep-linking support
+    await page.goto('/?app=schedule&theme=editorial-light&viewport=tablet');
+    await expect(page.locator('.studio-shell')).toHaveAttribute('data-host-theme', 'editorial-light');
+    await expect(page.locator('.host-stage-viewport')).toHaveClass(/vp-tablet/);
+    await expect(page.getByText('ui://booking/review-scheduler').first()).toBeVisible();
+
+    // 11. Responsive layout & no button wrapping across 1440px, 768px, 375px, 320px
     for (const vp of [
       { width: 1440, height: 900 },
       { width: 768, height: 900 },

@@ -5,6 +5,7 @@ import {
   Code,
   Copy,
   DownloadSimple,
+  FileCode,
   Play,
   ShieldCheck,
   WarningOctagon,
@@ -12,8 +13,11 @@ import {
 import {
   compileSchemaToWidget,
   exportMcpToolSnippet,
+  exportRunnableServerSnippet,
   type WidgetLayout,
 } from '@mtlg/mcpui-compiler';
+import { McpAppFrame, type McpToolCallResult } from '@mtlg/mcpui-host-bridge';
+import type { HostContext, WireTelemetryEvent } from '@mtlg/mcpui-protocol';
 
 interface SchemaPreset {
   id: string;
@@ -138,17 +142,26 @@ const PRESETS: SchemaPreset[] = [
 ];
 
 export interface SchemaBuilderPanelProps {
+  hostContext: HostContext;
+  onCallTool: (toolName: string, args: Record<string, unknown>) => Promise<McpToolCallResult>;
+  onTelemetry?: (event: WireTelemetryEvent) => void;
   onMountCompiled: (compiled: {
     appName: string;
     resourceUri: string;
     html: string;
     permissions: string[];
     payload: Record<string, unknown>;
+    schema: Record<string, unknown>;
     layout: string;
   }) => void;
 }
 
-export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps) {
+export function SchemaBuilderPanel({
+  hostContext,
+  onCallTool,
+  onTelemetry,
+  onMountCompiled,
+}: SchemaBuilderPanelProps) {
   const [appName, setAppName] = useState(PRESETS[0].appName);
   const [resourceUri, setResourceUri] = useState(PRESETS[0].resourceUri);
   const [layout, setLayout] = useState<WidgetLayout>(PRESETS[0].layout);
@@ -188,15 +201,42 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
     setPayloadText(JSON.stringify(preset.payload, null, 2));
   };
 
-  const handleDownloadHtml = () => {
-    if (!compilation.ok) return;
-    const blob = new Blob([compilation.result.html], { type: 'text/html;charset=utf-8' });
+  const triggerFileDownload = (filename: string, content: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${compilation.result.appName}.mcpui.html`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadHtml = () => {
+    if (!compilation.ok) return;
+    triggerFileDownload(
+      `${compilation.result.appName}.mcpui.html`,
+      compilation.result.html,
+      'text/html;charset=utf-8',
+    );
+  };
+
+  const handleDownloadServer = () => {
+    if (!compilation.ok) return;
+    const serverCode = exportRunnableServerSnippet({
+      appName: compilation.result.appName,
+      toolName: actionTool.trim() || 'submit_schema_payload',
+      description: String(compilation.schema.description ?? 'Custom MCP App widget'),
+      resourceUri: compilation.result.resourceUri,
+      permissions: compilation.result.permissions,
+      schema: compilation.schema,
+      initialPayload: compilation.payload,
+      compiledHtml: compilation.result.html,
+    });
+    triggerFileDownload(
+      `${compilation.result.appName}-server.mjs`,
+      serverCode,
+      'text/javascript;charset=utf-8',
+    );
   };
 
   const handleCopySnippet = async () => {
@@ -295,7 +335,7 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
           <textarea
             id="builder-schema"
             className="ui-textarea"
-            rows={10}
+            rows={8}
             value={schemaText}
             onChange={(e) => setSchemaText(e.target.value)}
           />
@@ -308,7 +348,7 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
           <textarea
             id="builder-payload"
             className="ui-textarea"
-            rows={10}
+            rows={8}
             value={payloadText}
             onChange={(e) => setPayloadText(e.target.value)}
           />
@@ -317,7 +357,7 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
 
       <div
         style={{
-          padding: '0 14px 14px',
+          padding: '0 14px',
           display: 'flex',
           flexDirection: 'column',
           gap: '10px',
@@ -344,21 +384,17 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className="ui-btn"
-                    onClick={handleCopySnippet}
-                  >
+                  <button type="button" className="ui-btn" onClick={handleCopySnippet}>
                     <Copy size={14} />
                     {copiedSnippet ? 'Copied Tool Spec' : 'Copy Tool Spec'}
                   </button>
-                  <button
-                    type="button"
-                    className="ui-btn"
-                    onClick={handleDownloadHtml}
-                  >
+                  <button type="button" className="ui-btn" onClick={handleDownloadHtml}>
                     <DownloadSimple size={14} />
                     Export HTML
+                  </button>
+                  <button type="button" className="ui-btn" onClick={handleDownloadServer}>
+                    <FileCode size={14} />
+                    Export Server (.mjs)
                   </button>
                   <button
                     type="button"
@@ -370,6 +406,7 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
                         html: compilation.result.html,
                         permissions: [actionTool.trim() || 'submit_schema_payload'],
                         payload: compilation.payload,
+                        schema: compilation.schema,
                         layout: compilation.result.layout,
                       })
                     }
@@ -416,6 +453,33 @@ export function SchemaBuilderPanel({ onMountCompiled }: SchemaBuilderPanelProps)
           </div>
         )}
       </div>
+
+      {compilation.ok && (
+        <div className="builder-preview-box">
+          <div className="wire-row-head">
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>
+              Live Sandboxed Preview
+            </span>
+            <span className="ui-badge mono-num">{compilation.result.resourceUri}</span>
+          </div>
+          <McpAppFrame
+            frameId="builder-live-preview"
+            resourceUri={compilation.result.resourceUri}
+            html={compilation.result.html}
+            allowedTools={[actionTool.trim() || 'submit_schema_payload']}
+            hostContext={hostContext}
+            toolInput={{}}
+            toolResult={{
+              content: [{ type: 'text', text: `Live preview of ${compilation.result.resourceUri}` }],
+              structuredContent: compilation.payload,
+            }}
+            initialHeight={320}
+            onCallTool={onCallTool}
+            onTelemetry={onTelemetry}
+            title={`Live Preview ${compilation.result.appName}`}
+          />
+        </div>
+      )}
     </div>
   );
 }

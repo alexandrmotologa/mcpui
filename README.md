@@ -73,6 +73,9 @@ Open `http://localhost:3000` in your browser to interact with the 5 live MCP App
 ### Use the CLI
 
 ```bash
+# Scaffold a starter MCP App project with runnable server.mjs
+npx mcpui init ./my-mcp-app --layout approval-card
+
 # Compile a JSON Schema into a self-contained ui:// HTML bundle
 npx mcpui compile examples/schemas/invoice-audit.json --layout approval-card --out dist/invoice.html
 
@@ -81,6 +84,9 @@ npx mcpui audit dist/invoice.html
 
 # Start a local sandboxed preview host for a compiled bundle
 npx mcpui preview dist/invoice.html --port 4173
+
+# Serve a compiled bundle over HTTP JSON-RPC 2.0 for Host Studio or mcp-studio
+npx mcpui serve dist/invoice.html --port 4180
 ```
 
 ### Run Automated Tests

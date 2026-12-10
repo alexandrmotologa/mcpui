@@ -6,10 +6,13 @@ import {
   buildWidgetCspPolicy,
   extractAllowedToolNames,
   injectHardenedHead,
+  injectHardenedHeadWithDetails,
   isValidUiResourceUri,
   normalizeToolUiMeta,
   safeParseJsonPayload,
+  validateArgumentsAgainstJsonSchema,
   validateExternalUrl,
+  validateProxyTargetUrl,
 } from '@mtlg/mcpui-protocol';
 
 describe('mcpui protocol metadata and security guards', () => {
@@ -88,5 +91,60 @@ describe('mcpui protocol metadata and security guards', () => {
     expect(hardened).not.toContain('default-src *');
     expect(hardened).toContain('deadbeef12345678');
     expect(hardened).toContain("default-src 'none'");
+
+    const details = injectHardenedHeadWithDetails(raw, {
+      nonce: 'deadbeef12345678',
+      resourceUri: 'ui://test/app',
+    });
+    expect(details.cspPolicy).toContain("default-src 'none'");
+  });
+
+  it('validates tool arguments against JSON Schema and throws -32602 on mismatch', () => {
+    const schema = {
+      type: 'object',
+      required: ['invoiceId', 'approvedAmount'],
+      additionalProperties: false,
+      properties: {
+        invoiceId: { type: 'string', minLength: 3 },
+        approvedAmount: { type: 'number', minimum: 0 },
+        decision: { type: 'string', enum: ['APPROVE', 'FLAG'] },
+      },
+    };
+
+    expect(() =>
+      validateArgumentsAgainstJsonSchema(
+        { invoiceId: 'INV-9042', approvedAmount: 1200, decision: 'APPROVE' },
+        schema,
+        'approve_invoice',
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      validateArgumentsAgainstJsonSchema(
+        { invoiceId: 9042, approvedAmount: -5, decision: 'OTHER' },
+        schema,
+        'approve_invoice',
+      ),
+    ).toThrowError(McpUiRpcError);
+
+    try {
+      validateArgumentsAgainstJsonSchema({}, schema, 'approve_invoice');
+    } catch (err) {
+      expect((err as McpUiRpcError).code).toBe(MCPUI_ERROR_CODES.INVALID_PARAMS);
+    }
+  });
+
+  it('blocks SSRF targets in external MCP proxy validation', () => {
+    expect(validateProxyTargetUrl('https://mcp.example.com/rpc', false).hostname).toBe(
+      'mcp.example.com',
+    );
+    expect(validateProxyTargetUrl('http://127.0.0.1:4180', true).port).toBe('4180');
+    expect(() => validateProxyTargetUrl('http://127.0.0.1:4180', false)).toThrowError(
+      McpUiRpcError,
+    );
+    expect(() => validateProxyTargetUrl('http://169.254.169.254/latest/meta-data', true)).toThrowError(
+      McpUiRpcError,
+    );
+    expect(() => validateProxyTargetUrl('http://10.0.0.5:8080', true)).toThrowError(McpUiRpcError);
   });
 });

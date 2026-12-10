@@ -8,7 +8,7 @@ import {
   ResourceCspConfig,
   WireTelemetryEvent,
   generateSessionNonce,
-  injectHardenedHead,
+  injectHardenedHeadWithDetails,
 } from '@mtlg/mcpui-protocol';
 import {
   McpAppBridgeController,
@@ -24,6 +24,8 @@ export interface McpAppFrameHandle {
   }>;
   triggerSandboxSelfTest: () => void;
   getNonce: () => string;
+  getCspPolicy: () => string;
+  getHardenedSource: () => string;
 }
 
 export interface McpAppFrameProps {
@@ -31,6 +33,7 @@ export interface McpAppFrameProps {
   resourceUri: string;
   html: string;
   allowedTools: string[];
+  toolSchemas?: Record<string, Record<string, unknown>>;
   hostContext: HostContext;
   hostCapabilities?: HostCapabilities;
   csp?: ResourceCspConfig;
@@ -63,6 +66,7 @@ export const McpAppFrame = React.forwardRef<McpAppFrameHandle, McpAppFrameProps>
       resourceUri,
       html,
       allowedTools,
+      toolSchemas,
       hostContext,
       hostCapabilities,
       csp,
@@ -102,8 +106,8 @@ export const McpAppFrame = React.forwardRef<McpAppFrameHandle, McpAppFrameProps>
 
     const nonce = useMemo(() => generateSessionNonce(), [frameId, resourceUri, html]);
 
-    const hardenedSrcDoc = useMemo(() => {
-      return injectHardenedHead(html, {
+    const { html: hardenedSrcDoc, cspPolicy } = useMemo(() => {
+      return injectHardenedHeadWithDetails(html, {
         nonce,
         resourceUri,
         csp,
@@ -123,6 +127,7 @@ export const McpAppFrame = React.forwardRef<McpAppFrameHandle, McpAppFrameProps>
         resourceUri,
         nonce,
         allowedTools,
+        toolSchemas,
         hostContext,
         hostCapabilities,
         postToWidget: (envelope) => {
@@ -209,8 +214,10 @@ export const McpAppFrame = React.forwardRef<McpAppFrameHandle, McpAppFrameProps>
           );
         },
         getNonce: () => nonce,
+        getCspPolicy: () => cspPolicy,
+        getHardenedSource: () => hardenedSrcDoc,
       }),
-      [nonce],
+      [nonce, cspPolicy, hardenedSrcDoc],
     );
 
     return (

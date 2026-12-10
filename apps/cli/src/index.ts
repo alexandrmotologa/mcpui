@@ -1,16 +1,18 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, watch } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve, basename } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import {
   auditWidgetBundle,
   compileSchemaToWidget,
+  exportRunnableServerSnippet,
   type WidgetLayout,
 } from '@mtlg/mcpui-compiler';
 import {
   HOST_THEME_PRESETS,
   MCPUI_BRIDGE_CHANNEL,
   MCPUI_PROTOCOL_VERSION,
+  MCP_APP_MIME_TYPE,
   generateSessionNonce,
   injectHardenedHead,
   normalizeToolUiMeta,
@@ -94,6 +96,34 @@ export function runCompileCommand(args: ParsedArgs): number {
   console.log(`URI: ${compiled.resourceUri} | MIME: ${compiled.mimeType}`);
   console.log(`Size: ${compiled.rawBytes} B raw / ${exactGzip} B gzipped`);
   console.log(`Audit: ${compiled.audit.passed ? 'PASS' : 'FAIL'}`);
+
+  if (args.flags.watch) {
+    console.log(`Watching ${resolvedSchema} for changes...`);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    watch(resolvedSchema, () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        try {
+          const nextSchema = JSON.parse(readFileSync(resolvedSchema, 'utf8')) as Record<string, unknown>;
+          const nextCompiled = compileSchemaToWidget({
+            appName,
+            title: typeof nextSchema.title === 'string' ? nextSchema.title : appName,
+            resourceUri,
+            layout,
+            schema: nextSchema,
+            initialPayload,
+            actionTool,
+          });
+          writeFileSync(outPath, nextCompiled.html, 'utf8');
+          const nextGzip = gzipSync(Buffer.from(nextCompiled.html, 'utf8')).byteLength;
+          console.log(`[watch] Recompiled ${outPath} (${nextGzip} B gzipped, audit=${nextCompiled.audit.passed ? 'PASS' : 'FAIL'})`);
+        } catch (err) {
+          console.error(`[watch] Error: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }, 120);
+    });
+  }
+
   return compiled.audit.passed ? 0 : 1;
 }
 
@@ -257,24 +287,281 @@ export async function runInspectCommand(args: ParsedArgs): Promise<number> {
   return 0;
 }
 
+export function runInitCommand(args: ParsedArgs): number {
+  const targetDir = resolve(args.positional[0] ?? 'mcpui-starter');
+  const appName =
+    typeof args.flags.name === 'string' ? args.flags.name : basename(targetDir);
+  const layout = (typeof args.flags.layout === 'string' ? args.flags.layout : 'auto') as WidgetLayout;
+  const resourceUri = `ui://local/${appName}`;
+  const actionTool = 'submit_schema_payload';
+
+  const schema: Record<string, unknown> = {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    title: `${appName} Workflow`,
+    description: `Interactive MCP App generated for ${appName}`,
+    type: 'object',
+    properties: {
+      service: { type: 'string', title: 'Service' },
+      environment: { type: 'string', title: 'Environment', enum: ['staging', 'production'] },
+      thresholdMs: { type: 'number', title: 'Latency Threshold (ms)' },
+      approved: { type: 'boolean', title: 'Approved' },
+    },
+  };
+  const payload = {
+    service: appName,
+    environment: 'staging',
+    thresholdMs: 250,
+    approved: false,
+  };
+
+  const compiled = compileSchemaToWidget({
+    appName,
+    title: String(schema.title),
+    resourceUri,
+    layout,
+    schema,
+    initialPayload: payload,
+    actionTool,
+  });
+
+  const serverCode = exportRunnableServerSnippet({
+    appName,
+    toolName: actionTool,
+    description: String(schema.description),
+    resourceUri,
+    permissions: compiled.permissions,
+    schema,
+    initialPayload: payload,
+    compiledHtml: compiled.html,
+  });
+
+  mkdirSync(targetDir, { recursive: true });
+  writeFileSync(resolve(targetDir, 'schema.json'), JSON.stringify(schema, null, 2), 'utf8');
+  writeFileSync(resolve(targetDir, 'payload.json'), JSON.stringify(payload, null, 2), 'utf8');
+  writeFileSync(resolve(targetDir, 'widget.mcpui.html'), compiled.html, 'utf8');
+  writeFileSync(resolve(targetDir, 'server.mjs'), serverCode, 'utf8');
+  writeFileSync(
+    resolve(targetDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: appName,
+        version: '0.1.0',
+        type: 'module',
+        scripts: {
+          start: 'node server.mjs',
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  console.log(`Initialized MCP App project in ${targetDir}`);
+  console.log('Files: schema.json, payload.json, widget.mcpui.html, server.mjs, package.json');
+  return 0;
+}
+
+export function runServeCommand(args: ParsedArgs): number {
+  const bundlePath = args.positional[0];
+  if (!bundlePath) {
+    console.error('Usage: mcpui serve <bundle.html> [--port 4180] [--uri ui://served/widget] [--tool submit_schema_payload]');
+    return 1;
+  }
+
+  const resolvedBundle = resolve(bundlePath);
+  const html = readFileSync(resolvedBundle, 'utf8');
+  const port = typeof args.flags.port === 'string' ? Number(args.flags.port) : 4180;
+  const appName = basename(resolvedBundle, '.html').replace(/\.mcpui$/, '');
+  const resourceUri =
+    typeof args.flags.uri === 'string' ? args.flags.uri : `ui://served/${appName}`;
+  const actionTool =
+    typeof args.flags.tool === 'string' ? args.flags.tool : 'submit_schema_payload';
+  const entryTool = `open_${appName.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  let latestPayload: Record<string, unknown> = {};
+
+  const tools = [
+    {
+      name: entryTool,
+      description: `Opens ${appName} interactive MCP App`,
+      inputSchema: { type: 'object', additionalProperties: true },
+      _meta: {
+        ui: {
+          resourceUri,
+          visibility: ['model', 'app'],
+          permissions: [`call-tool:${actionTool}`],
+          prefersBorder: true,
+        },
+      },
+    },
+    {
+      name: actionTool,
+      description: `Handles widget callbacks for ${appName}`,
+      inputSchema: { type: 'object', additionalProperties: true },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+  ];
+
+  const server = createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ server: appName, resourceUri, tools }));
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      try {
+        const rpc = JSON.parse(body || '{}') as {
+          id?: string | number | null;
+          method?: string;
+          params?: Record<string, unknown>;
+        };
+        const id = rpc.id ?? null;
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                protocolVersion: MCPUI_PROTOCOL_VERSION,
+                serverInfo: { name: appName, version: '0.1.0' },
+                capabilities: { tools: {}, resources: {} },
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { tools } }));
+          return;
+        }
+        if (rpc.method === 'resources/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                resources: [{ uri: resourceUri, name: appName, mimeType: MCP_APP_MIME_TYPE }],
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'resources/read' && rpc.params?.uri === resourceUri) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                contents: [{ uri: resourceUri, mimeType: MCP_APP_MIME_TYPE, text: html }],
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'tools/call') {
+          const toolName = String(rpc.params?.name ?? '');
+          if (toolName === entryTool) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  content: [{ type: 'text', text: `Mounted ${resourceUri}` }],
+                  structuredContent: latestPayload,
+                  _meta: { ui: { resourceUri } },
+                },
+              }),
+            );
+            return;
+          }
+          if (toolName === actionTool) {
+            latestPayload = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  content: [{ type: 'text', text: `Processed ${actionTool}` }],
+                  structuredContent: latestPayload,
+                },
+              }),
+            );
+            return;
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: `Method or tool not found: ${rpc.method}` },
+          }),
+        );
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32700,
+              message: err instanceof Error ? err.message : 'Invalid JSON',
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`mcpui MCP server running at http://127.0.0.1:${port}`);
+    console.log(`Serving ${resourceUri} (${resolvedBundle})`);
+  });
+  return 0;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const parsed = parseCliArgs(argv);
   switch (parsed.command) {
+    case 'init':
+      return runInitCommand(parsed);
     case 'compile':
       return runCompileCommand(parsed);
     case 'audit':
       return runAuditCommand(parsed);
     case 'preview':
       return runPreviewCommand(parsed);
+    case 'serve':
+      return runServeCommand(parsed);
     case 'inspect':
       return runInspectCommand(parsed);
     case 'help':
     default:
       console.log(`mcpui CLI
 Commands:
-  mcpui compile <schema.json> [--layout auto] [--out bundle.html] [--payload data.json]
+  mcpui init [dir] [--name app] [--layout auto]
+  mcpui compile <schema.json> [--layout auto] [--out bundle.html] [--payload data.json] [--watch]
   mcpui audit <bundle.html>
   mcpui preview <bundle.html> [--port 4173]
+  mcpui serve <bundle.html> [--port 4180] [--uri ui://served/widget] [--tool submit_schema_payload]
   mcpui inspect <http-mcp-endpoint>`);
       return 0;
   }

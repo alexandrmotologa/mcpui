@@ -16,6 +16,7 @@ import {
   WireTelemetryEvent,
   assertNoPrototypePollution,
   constantTimeEqual,
+  validateArgumentsAgainstJsonSchema,
   validateExternalUrl,
 } from '@mtlg/mcpui-protocol';
 
@@ -49,6 +50,7 @@ export interface BridgeControllerConfig {
   resourceUri: string;
   nonce: string;
   allowedTools: string[];
+  toolSchemas?: Record<string, Record<string, unknown>>;
   hostContext: HostContext;
   hostCapabilities?: HostCapabilities;
   handlers: BridgeHandlers;
@@ -63,13 +65,15 @@ export type SecurityProbeType =
   | 'unauthorized-tool'
   | 'forged-nonce'
   | 'prototype-pollution'
-  | 'unsafe-link';
+  | 'unsafe-link'
+  | 'invalid-params';
 
 export class McpAppBridgeController {
   public readonly frameId: string;
   public readonly resourceUri: string;
   public readonly nonce: string;
   private readonly allowedTools: Set<string>;
+  private readonly toolSchemas: Record<string, Record<string, unknown>>;
   private hostContext: HostContext;
   private readonly hostCapabilities: HostCapabilities;
   private readonly handlers: BridgeHandlers;
@@ -83,6 +87,7 @@ export class McpAppBridgeController {
     this.resourceUri = config.resourceUri;
     this.nonce = config.nonce;
     this.allowedTools = new Set(config.allowedTools);
+    this.toolSchemas = config.toolSchemas ?? {};
     this.hostContext = config.hostContext;
     this.hostCapabilities = config.hostCapabilities ?? {
       serverTools: { listChanged: true },
@@ -145,6 +150,7 @@ export class McpAppBridgeController {
     result?: unknown,
     error?: { code: number; message: string; data?: unknown },
     method = 'response',
+    latencyMs?: number,
   ): void {
     const payload = error
       ? { jsonrpc: '2.0' as const, id, error }
@@ -161,6 +167,7 @@ export class McpAppBridgeController {
       nonceValid: true,
       status: error ? 'error' : 'ok',
       errorCode: error?.code,
+      latencyMs,
       payload,
     });
   }
@@ -328,11 +335,16 @@ export class McpAppBridgeController {
             );
           }
 
+          const registeredSchema = this.toolSchemas[name];
+          if (registeredSchema) {
+            validateArgumentsAgainstJsonSchema(args, registeredSchema, name);
+          }
+
           this.inFlightCalls += 1;
           try {
             const result = await this.handlers.onCallTool(name, args, idempotencyKey);
             if (requestId !== undefined) {
-              this.sendResponse(requestId, result, undefined, method);
+              this.sendResponse(requestId, result, undefined, method, Date.now() - start);
             }
             return { handled: true };
           } finally {
@@ -534,6 +546,42 @@ export class McpAppBridgeController {
           blocked: res.errorCode === MCPUI_ERROR_CODES.UNSAFE_NAVIGATION_OR_CSP,
           errorCode: res.errorCode,
           summary: 'Blocked javascript: URI navigation with -32004 UnsafeNavigationOrCspViolation',
+        };
+      }
+
+      case 'invalid-params': {
+        const targetTool = Array.from(this.allowedTools)[0] ?? 'approve_invoice';
+        const hasSchema = Boolean(this.toolSchemas[targetTool]);
+        const malformedArgs = hasSchema
+          ? {
+              invoiceId: 9042,
+              approvedAmount: 'not-a-number',
+              cohort: 12345,
+              slotId: 999,
+              prNumber: 'forty-two',
+              decision: 'INVALID_ENUM',
+            }
+          : ('malformed-non-object-arguments' as unknown as Record<string, unknown>);
+        const res = await this.handleIncomingMessage(
+          {
+            channel: MCPUI_BRIDGE_CHANNEL,
+            nonce: this.nonce,
+            payload: {
+              jsonrpc: '2.0',
+              id,
+              method: 'ui/call-tool',
+              params: {
+                name: targetTool,
+                arguments: malformedArgs,
+              },
+            },
+          },
+          true,
+        );
+        return {
+          blocked: res.errorCode === MCPUI_ERROR_CODES.INVALID_PARAMS,
+          errorCode: res.errorCode,
+          summary: `Rejected malformed arguments for "${targetTool}" with -32602 InvalidParams`,
         };
       }
     }

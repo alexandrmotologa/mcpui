@@ -56,7 +56,10 @@ export function renderDiffReviewerWidget(opts: CompileWidgetOptions): string {
     </div>
     <div class="mcp-footer">
       <span id="pr-feedback">Inspect hunks and submit a signed review decision.</span>
-      <button id="btn-pr-toggle" type="button" class="mcp-btn">Toggle All Hunks</button>
+      <div class="mcp-actions">
+        <button id="btn-attach-pr" type="button" class="mcp-btn">Attach to Prompt</button>
+        <button id="btn-pr-toggle" type="button" class="mcp-btn">Toggle All Hunks</button>
+      </div>
     </div>
   `;
 
@@ -170,6 +173,19 @@ export function renderDiffReviewerWidget(opts: CompileWidgetOptions): string {
 
     document.getElementById('btn-pr-approve').addEventListener('click', function () { submitDecision('APPROVE'); });
     document.getElementById('btn-pr-changes').addEventListener('click', function () { submitDecision('REQUEST_CHANGES'); });
+    document.getElementById('btn-attach-pr').addEventListener('click', function () {
+      var files = Array.isArray(state.files) ? state.files.map(function (f) { return f.path; }).join(', ') : '';
+      app.updateModelContext([
+        {
+          type: 'text',
+          label: 'PR #' + (state.prNumber || 42),
+          text: 'PR #' + (state.prNumber || 42) + ' (' + (state.status || 'REVIEW_REQUIRED') + ') modified: ' + files
+        }
+      ]).then(function () {
+        document.getElementById('pr-feedback').textContent = 'Attached PR diff context to next chat prompt.';
+      });
+    });
+
     document.getElementById('btn-pr-toggle').addEventListener('click', function () {
       var files = Array.isArray(state.files) ? state.files : [];
       var anyOpen = files.some(function (f) { return !collapsed[f.path]; });

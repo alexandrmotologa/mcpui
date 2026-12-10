@@ -3,6 +3,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   BugBeetle,
+  Code,
+  Copy,
+  DownloadSimple,
   FileCode,
   ShieldWarning,
   TerminalWindow,
@@ -17,12 +20,14 @@ export interface WireInspectorPanelProps {
   hasActiveFrame: boolean;
   activeResourceUri?: string;
   activeNonce?: string;
+  activeCspPolicy?: string;
+  activeHardenedSource?: string;
   onClearEvents: () => void;
   onRunProbe: (probe: SecurityProbeType) => Promise<void>;
   onRunSandboxSelfTest: () => void;
 }
 
-type InspectorTab = 'wire' | 'security' | 'manifest';
+type InspectorTab = 'wire' | 'security' | 'source' | 'manifest';
 type WireFilter = 'all' | 'bridge' | 'calls' | 'blocked';
 
 export function WireInspectorPanel({
@@ -31,6 +36,8 @@ export function WireInspectorPanel({
   hasActiveFrame,
   activeResourceUri,
   activeNonce,
+  activeCspPolicy,
+  activeHardenedSource,
   onClearEvents,
   onRunProbe,
   onRunSandboxSelfTest,
@@ -39,16 +46,24 @@ export function WireInspectorPanel({
   const [filter, setFilter] = useState<WireFilter>('all');
   const [lastProbeMessage, setLastProbeMessage] = useState<string>('');
   const [probeBusy, setProbeBusy] = useState(false);
+  const [copiedSource, setCopiedSource] = useState(false);
 
   const blockedCount = useMemo(
-    () => events.filter((e) => e.status === 'blocked').length,
+    () => events.filter((e) => e.status === 'blocked' || e.status === 'error').length,
     [events],
   );
 
   const filteredEvents = useMemo(() => {
     return events.filter((evt) => {
-      if (filter === 'blocked') return evt.status === 'blocked';
-      if (filter === 'calls') return evt.method === 'ui/call-tool' || evt.method === 'ui/message' || evt.method === 'ui/open-link';
+      if (filter === 'blocked') return evt.status === 'blocked' || evt.status === 'error';
+      if (filter === 'calls') {
+        return (
+          evt.method === 'ui/call-tool' ||
+          evt.method === 'ui/message' ||
+          evt.method === 'ui/update-model-context' ||
+          evt.method === 'ui/open-link'
+        );
+      }
       if (filter === 'bridge') {
         return (
           evt.method === 'ui/initialize' ||
@@ -70,6 +85,23 @@ export function WireInspectorPanel({
     } finally {
       setProbeBusy(false);
     }
+  };
+
+  const handleExportTrace = () => {
+    const blob = new Blob([JSON.stringify(events, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'mcpui-rpc-trace.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopySource = async () => {
+    if (!activeHardenedSource) return;
+    await navigator.clipboard?.writeText(activeHardenedSource);
+    setCopiedSource(true);
+    setTimeout(() => setCopiedSource(false), 1800);
   };
 
   return (
@@ -108,6 +140,16 @@ export function WireInspectorPanel({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'source'}
+            className={`ui-btn ui-btn-seg ${tab === 'source' ? 'is-active' : ''}`}
+            onClick={() => setTab('source')}
+          >
+            <Code size={14} />
+            Source &amp; CSP
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'manifest'}
             className={`ui-btn ui-btn-seg ${tab === 'manifest' ? 'is-active' : ''}`}
             onClick={() => setTab('manifest')}
@@ -139,10 +181,21 @@ export function WireInspectorPanel({
                 </button>
               ))}
             </div>
-            <button type="button" className="ui-btn" onClick={onClearEvents}>
-              <Trash size={14} />
-              Clear Log
-            </button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              <button
+                type="button"
+                className="ui-btn"
+                disabled={events.length === 0}
+                onClick={handleExportTrace}
+              >
+                <DownloadSimple size={14} />
+                Export Trace
+              </button>
+              <button type="button" className="ui-btn" onClick={onClearEvents}>
+                <Trash size={14} />
+                Clear Log
+              </button>
+            </div>
           </div>
 
           {filteredEvents.length === 0 ? (
@@ -158,7 +211,7 @@ export function WireInspectorPanel({
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
                     <span
                       className={`ui-badge ${
-                        evt.status === 'blocked'
+                        evt.status === 'blocked' || evt.status === 'error'
                           ? 'ui-badge-danger'
                           : evt.direction === 'widget->host'
                             ? 'ui-badge-warn'
@@ -173,6 +226,11 @@ export function WireInspectorPanel({
                     {evt.errorCode !== undefined && (
                       <span className="ui-badge ui-badge-danger mono-num">
                         {evt.errorCode}
+                      </span>
+                    )}
+                    {evt.latencyMs !== undefined && (
+                      <span className="ui-badge mono-num">
+                        {evt.latencyMs}ms
                       </span>
                     )}
                   </div>
@@ -240,6 +298,15 @@ export function WireInspectorPanel({
               <ShieldWarning size={14} />
               Test javascript: URI (-32004)
             </button>
+            <button
+              type="button"
+              className="ui-btn ui-btn-danger"
+              disabled={!hasActiveFrame || probeBusy}
+              onClick={() => handleProbe('invalid-params', 'Invalid Schema Params (-32602)')}
+            >
+              <BugBeetle size={14} />
+              Test Invalid Params (-32602)
+            </button>
           </div>
 
           <button
@@ -248,7 +315,7 @@ export function WireInspectorPanel({
             disabled={!hasActiveFrame}
             onClick={() => {
               onRunSandboxSelfTest();
-              setLastProbeMessage('Dispatched in-frame isolation check. Look at the green verification bar inside the active widget.');
+              setLastProbeMessage('Dispatched in-frame isolation check. Look at the verification bar inside the active widget.');
             }}
           >
             Run In-Iframe Isolation Check
@@ -262,19 +329,58 @@ export function WireInspectorPanel({
             </div>
           )}
 
-          {events.filter((e) => e.status === 'blocked').slice(0, 8).map((evt) => (
-            <div key={evt.id} className="wire-row">
-              <div className="wire-row-head">
-                <span className="ui-badge ui-badge-danger mono-num">
-                  Blocked {evt.errorCode ?? -32003}
-                </span>
-                <span className="mono-num" style={{ fontSize: '12px' }}>{evt.method}</span>
+          {events
+            .filter((e) => e.status === 'blocked')
+            .slice(0, 10)
+            .map((evt) => (
+              <div key={evt.id} className="wire-row">
+                <div className="wire-row-head">
+                  <span className="ui-badge ui-badge-danger mono-num">
+                    Blocked {evt.errorCode ?? -32003}
+                  </span>
+                  <span className="mono-num" style={{ fontSize: '12px' }}>{evt.method}</span>
+                </div>
+                <pre className="wire-code" tabIndex={0} aria-label={`Blocked ${evt.method} details`}>
+                  {JSON.stringify(evt.payload, null, 2)}
+                </pre>
               </div>
-              <pre className="wire-code" tabIndex={0} aria-label={`Blocked ${evt.method} details`}>
-                {JSON.stringify(evt.payload, null, 2)}
-              </pre>
+            ))}
+        </div>
+      )}
+
+      {tab === 'source' && (
+        <div className="inspector-body" tabIndex={0} aria-label="Source and CSP inspector">
+          <div className="wire-row">
+            <div className="wire-row-head">
+              <span style={{ fontWeight: 600, fontSize: '12px' }}>Injected CSP Header</span>
+              <span className="ui-badge ui-badge-ok mono-num">
+                {activeResourceUri ?? 'No Frame'}
+              </span>
             </div>
-          ))}
+            <pre className="wire-code" tabIndex={0} aria-label="Injected CSP policy">
+              {activeCspPolicy ?? 'Mount or select a widget frame to inspect its injected CSP policy.'}
+            </pre>
+          </div>
+
+          <div className="wire-row">
+            <div className="wire-row-head">
+              <span style={{ fontWeight: 600, fontSize: '12px' }}>
+                Hardened srcDoc HTML ({activeHardenedSource ? `${activeHardenedSource.length} chars` : '0 chars'})
+              </span>
+              <button
+                type="button"
+                className="ui-btn"
+                disabled={!activeHardenedSource}
+                onClick={handleCopySource}
+              >
+                <Copy size={14} />
+                {copiedSource ? 'Copied HTML' : 'Copy HTML'}
+              </button>
+            </div>
+            <pre className="wire-code" tabIndex={0} aria-label="Hardened widget HTML source">
+              {activeHardenedSource ?? 'No active widget source available.'}
+            </pre>
+          </div>
         </div>
       )}
 

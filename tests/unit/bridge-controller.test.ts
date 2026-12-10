@@ -8,6 +8,7 @@ import {
 } from '@mtlg/mcpui-protocol';
 
 function createTestBridge(overrides?: {
+  toolSchemas?: Record<string, Record<string, unknown>>;
   onCallTool?: (name: string, args: Record<string, unknown>) => Promise<{
     content: Array<{ type: 'text'; text: string }>;
   }>;
@@ -23,6 +24,7 @@ function createTestBridge(overrides?: {
     resourceUri: 'ui://finops/invoice-audit',
     nonce: 'a1b2c3d4e5f60718',
     allowedTools: ['approve_invoice'],
+    toolSchemas: overrides?.toolSchemas,
     hostContext: createHostContext('dark-tech', 720, 800),
     postToWidget: (env) => sentToWidget.push(env),
     handlers: {
@@ -103,8 +105,19 @@ describe('McpAppBridgeController lifecycle and capability enforcement', () => {
     expect(callOutcome.errorCode).toBeUndefined();
   });
 
-  it('blocks unauthorized tools, forged nonces, prototype pollution, and unsafe links', async () => {
-    const { controller } = createTestBridge();
+  it('blocks unauthorized tools, forged nonces, prototype pollution, unsafe links, and invalid schema params', async () => {
+    const { controller } = createTestBridge({
+      toolSchemas: {
+        approve_invoice: {
+          type: 'object',
+          required: ['invoiceId', 'approvedAmount'],
+          properties: {
+            invoiceId: { type: 'string' },
+            approvedAmount: { type: 'number' },
+          },
+        },
+      },
+    });
 
     const p1 = await controller.runSecurityProbe('unauthorized-tool');
     expect(p1.blocked).toBe(true);
@@ -121,6 +134,10 @@ describe('McpAppBridgeController lifecycle and capability enforcement', () => {
     const p4 = await controller.runSecurityProbe('unsafe-link');
     expect(p4.blocked).toBe(true);
     expect(p4.errorCode).toBe(MCPUI_ERROR_CODES.UNSAFE_NAVIGATION_OR_CSP);
+
+    const p5 = await controller.runSecurityProbe('invalid-params');
+    expect(p5.blocked).toBe(true);
+    expect(p5.errorCode).toBe(MCPUI_ERROR_CODES.INVALID_PARAMS);
   });
 
   it('ignores messages from mismatched event sources', async () => {

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowCounterClockwise,
+  ArrowsInSimple,
   CalendarCheck,
   Database,
   DeviceMobile,
@@ -10,8 +11,10 @@ import {
   GitDiff,
   Monitor,
   PaperPlaneTilt,
+  PlugsConnected,
   Receipt,
   ShieldCheck,
+  SidebarSimple,
   TerminalWindow,
   Wrench,
 } from '@phosphor-icons/react';
@@ -34,50 +37,67 @@ import { WireInspectorPanel } from './WireInspectorPanel';
 
 type ViewportMode = 'fluid' | 'tablet' | 'mobile';
 type WorkspaceTab = 'simulator' | 'builder';
+type PendingContextItem =
+  | { type: 'text'; text: string; label?: string }
+  | { type: 'resource_link'; uri: string; title?: string };
+
+interface WidgetSpec {
+  frameId: string;
+  toolName: string;
+  resourceUri: string;
+  html: string;
+  allowedTools: string[];
+  toolSchemas?: Record<string, Record<string, unknown>>;
+  toolInput: Record<string, unknown>;
+  toolResult: McpToolCallResult;
+  preferredHeight: number;
+  prefersBorder: boolean;
+}
 
 interface ChatTurn {
   id: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
   timestamp: string;
-  widget?: {
-    frameId: string;
-    toolName: string;
-    resourceUri: string;
-    html: string;
-    allowedTools: string[];
-    toolInput: Record<string, unknown>;
-    toolResult: McpToolCallResult;
-    preferredHeight: number;
-    prefersBorder: boolean;
-  };
+  attachedContext?: PendingContextItem[];
+  widget?: WidgetSpec;
 }
 
-const QUICK_APPS: Array<{
+const BUILTIN_QUICK_APPS: Array<{
+  slug: string;
+  slash: string;
   toolName: string;
   label: string;
   prompt: string;
   icon: 'invoice' | 'sql' | 'booking' | 'diff';
 }> = [
   {
+    slug: 'invoice',
+    slash: '/invoice',
     toolName: 'audit_vendor_invoice',
     label: 'Audit Invoice',
     prompt: 'Audit vendor invoice INV-9042 against PO-4410 and GRN-2091.',
     icon: 'invoice',
   },
   {
+    slug: 'cohorts',
+    slash: '/cohorts',
     toolName: 'explore_retention_cohorts',
     label: 'SQL Cohorts',
     prompt: 'Explore Postgres retention cohorts across Enterprise and Pro tiers.',
     icon: 'sql',
   },
   {
+    slug: 'schedule',
+    slash: '/schedule',
     toolName: 'schedule_review_slot',
     label: 'Appointments',
     prompt: 'Show available architecture review slots and book a 30-minute session.',
     icon: 'booking',
   },
   {
+    slug: 'pr',
+    slash: '/pr',
     toolName: 'review_pr_security_diff',
     label: 'PR Diff Review',
     prompt: 'Review security diff hunks on PR #42 before merge.',
@@ -105,8 +125,15 @@ export function McpHostStudio() {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [tools, setTools] = useState<McpToolDefinition[]>([]);
   const [wireEvents, setWireEvents] = useState<WireTelemetryEvent[]>([]);
+  const [pendingContext, setPendingContext] = useState<PendingContextItem[]>([]);
+  const [dockedFrameId, setDockedFrameId] = useState<string | null>(null);
   const [promptInput, setPromptInput] = useState('');
   const [loadingTool, setLoadingTool] = useState<string | null>(null);
+  const [serverMode, setServerMode] = useState<'builtin' | 'external'>('builtin');
+  const [externalUrl, setExternalUrl] = useState('http://127.0.0.1:4180');
+  const [externalConnected, setExternalConnected] = useState<string | null>(null);
+  const [externalError, setExternalError] = useState<string | null>(null);
+  const [activeToolSlug, setActiveToolSlug] = useState<string>('invoice');
   const [sessionId] = useState(() =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -117,28 +144,59 @@ export function McpHostStudio() {
   const [activeFrameId, setActiveFrameId] = useState<string | null>(null);
 
   const containerWidth = viewport === 'mobile' ? 355 : viewport === 'tablet' ? 740 : 820;
-  const hostContext = useMemo(
-    () => createHostContext(themeName, containerWidth, 780),
-    [themeName, containerWidth],
-  );
+
+  const toolSchemasMap = useMemo(() => {
+    const map: Record<string, Record<string, unknown>> = {};
+    for (const tool of tools) {
+      if (tool.inputSchema && typeof tool.inputSchema === 'object') {
+        map[tool.name] = tool.inputSchema;
+      }
+    }
+    return map;
+  }, [tools]);
+
+  const inlineHostContext = useMemo(() => {
+    const ctx = createHostContext(themeName, containerWidth, 780);
+    return { ...ctx, displayMode: 'inline' as const };
+  }, [themeName, containerWidth]);
+
+  const auxHostContext = useMemo(() => {
+    const ctx = createHostContext(themeName, 540, 780);
+    return { ...ctx, displayMode: 'aux-pane' as const };
+  }, [themeName]);
 
   const rpcPost = useCallback(
     async <T = Record<string, unknown>>(
       method: string,
       params: Record<string, unknown> = {},
+      endpointOverride?: string,
     ): Promise<T> => {
-      const res = await fetch('/api/mcp', {
+      const targetExternal = endpointOverride ?? (serverMode === 'external' ? externalConnected : null);
+      const url = targetExternal ? '/api/mcp/proxy' : '/api/mcp';
+      const bodyPayload = targetExternal
+        ? {
+            endpoint: targetExternal,
+            rpc: {
+              jsonrpc: '2.0',
+              id: `${method}-${Date.now()}`,
+              method,
+              params,
+            },
+          }
+        : {
+            jsonrpc: '2.0',
+            id: `${method}-${Date.now()}`,
+            method,
+            params,
+          };
+
+      const res = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-mcp-session': sessionId,
         },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: `${method}-${Date.now()}`,
-          method,
-          params,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const json = (await res.json()) as {
         result?: T;
@@ -149,11 +207,11 @@ export function McpHostStudio() {
       }
       return (json.result ?? {}) as T;
     },
-    [sessionId],
+    [sessionId, serverMode, externalConnected],
   );
 
   const appendTelemetry = useCallback((evt: WireTelemetryEvent) => {
-    setWireEvents((prev) => [evt, ...prev].slice(0, 140));
+    setWireEvents((prev) => [evt, ...prev].slice(0, 160));
   }, []);
 
   const invokeToolTurn = useCallback(
@@ -162,15 +220,25 @@ export function McpHostStudio() {
       userPrompt: string,
       args: Record<string, unknown> = {},
       catalogOverride?: McpToolDefinition[],
+      attachedContext?: PendingContextItem[],
     ) => {
       setLoadingTool(toolName);
       setWorkspaceTab('simulator');
+      const matchedQuick = BUILTIN_QUICK_APPS.find((q) => q.toolName === toolName);
+      if (matchedQuick) setActiveToolSlug(matchedQuick.slug);
+
       const now = new Date().toISOString();
       const userTurnId = `turn-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
       setTurns((prev) => [
         ...prev,
-        { id: userTurnId, role: 'user', text: userPrompt, timestamp: now },
+        {
+          id: userTurnId,
+          role: 'user',
+          text: userPrompt,
+          timestamp: now,
+          attachedContext: attachedContext && attachedContext.length > 0 ? attachedContext : undefined,
+        },
       ]);
 
       try {
@@ -186,24 +254,30 @@ export function McpHostStudio() {
         const toolMeta = activeCatalog.find((t) => t.name === toolName);
         const normalized = normalizeToolUiMeta(toolMeta?._meta ?? callResult._meta);
         const resourceUri =
-          normalized.resourceUri ??
-          normalizeToolUiMeta(callResult._meta).resourceUri;
+          normalized.resourceUri ?? normalizeToolUiMeta(callResult._meta).resourceUri;
 
-        let widgetTurn: ChatTurn['widget'] | undefined;
+        let widgetTurn: WidgetSpec | undefined;
         if (resourceUri) {
-          const readRes = (await rpcPost('resources/read', { uri: resourceUri })) as {
+          const readRes = await rpcPost<{
             contents?: Array<{ uri: string; mimeType: string; text: string }>;
-          };
+          }>('resources/read', { uri: resourceUri });
           const contentEntry = readRes.contents?.[0];
           if (contentEntry?.text) {
             const frameId = `frame-${Date.now().toString(36)}`;
             const allowedTools = Array.from(extractAllowedToolNames(normalized.permissions));
+            const schemas: Record<string, Record<string, unknown>> = {};
+            for (const t of activeCatalog) {
+              if (t.inputSchema && typeof t.inputSchema === 'object') {
+                schemas[t.name] = t.inputSchema;
+              }
+            }
             widgetTurn = {
               frameId,
               toolName,
               resourceUri,
               html: contentEntry.text,
               allowedTools,
+              toolSchemas: schemas,
               toolInput: args,
               toolResult: {
                 content: callResult.content ?? [],
@@ -247,20 +321,41 @@ export function McpHostStudio() {
     [rpcPost, tools],
   );
 
+  // Sync URL query params for deep-linking
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const urlTheme = params.get('theme');
+    const urlVp = params.get('viewport');
+    const urlApp = params.get('app');
+
+    if (urlTheme === 'dark-tech' || urlTheme === 'editorial-light' || urlTheme === 'high-contrast-slate') {
+      setThemeName(urlTheme);
+    }
+    if (urlVp === 'fluid' || urlVp === 'tablet' || urlVp === 'mobile') {
+      setViewport(urlVp);
+    }
+    if (urlApp === 'builder') {
+      setWorkspaceTab('builder');
+      setActiveToolSlug('builder');
+    }
+
     let cancelled = false;
     (async () => {
       try {
-        const listRes = (await rpcPost('tools/list', { includeAppOnly: true })) as {
-          tools?: McpToolDefinition[];
-        };
+        const listRes = await rpcPost<{ tools?: McpToolDefinition[] }>('tools/list', {
+          includeAppOnly: true,
+        });
         if (cancelled) return;
         const catalog = listRes.tools ?? [];
         setTools(catalog);
+
+        const initialQuick =
+          BUILTIN_QUICK_APPS.find((q) => q.slug === urlApp) ?? BUILTIN_QUICK_APPS[0];
         await invokeToolTurn(
-          'audit_vendor_invoice',
-          QUICK_APPS[0].prompt,
-          { invoiceId: 'INV-9042' },
+          initialQuick.toolName,
+          initialQuick.prompt,
+          initialQuick.toolName === 'audit_vendor_invoice' ? { invoiceId: 'INV-9042' } : {},
           catalog,
         );
       } catch (err) {
@@ -276,12 +371,81 @@ export function McpHostStudio() {
         }
       }
     })();
+
     return () => {
       cancelled = true;
     };
-    // Run once on initial mount
+    // Initial mount only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    params.set('theme', themeName);
+    params.set('viewport', viewport);
+    params.set('app', workspaceTab === 'builder' ? 'builder' : activeToolSlug);
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [themeName, viewport, workspaceTab, activeToolSlug]);
+
+  const handleConnectExternal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = externalUrl.trim();
+    if (!cleaned) return;
+    setExternalError(null);
+    try {
+      const listRes = await rpcPost<{ tools?: McpToolDefinition[] }>(
+        'tools/list',
+        { includeAppOnly: true },
+        cleaned,
+      );
+      const remoteTools = listRes.tools ?? [];
+      setTools(remoteTools);
+      setExternalConnected(cleaned);
+      setServerMode('external');
+      setTurns([
+        {
+          id: `ext-conn-${Date.now()}`,
+          role: 'system',
+          text: `Connected to external MCP endpoint ${cleaned} (${remoteTools.length} tools discovered).`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+      const firstUiTool = remoteTools.find((t) => normalizeToolUiMeta(t._meta).resourceUri);
+      if (firstUiTool) {
+        await invokeToolTurn(
+          firstUiTool.name,
+          `Run ${firstUiTool.name} on external MCP server`,
+          {},
+          remoteTools,
+        );
+      }
+    } catch (err) {
+      setExternalError(err instanceof Error ? err.message : 'Failed to connect external server');
+    }
+  };
+
+  const handleDisconnectExternal = async () => {
+    setServerMode('builtin');
+    setExternalConnected(null);
+    setExternalError(null);
+    setDockedFrameId(null);
+    const listRes = await rpcPost<{ tools?: McpToolDefinition[] }>(
+      'tools/list',
+      { includeAppOnly: true },
+      '',
+    );
+    const catalog = listRes.tools ?? [];
+    setTools(catalog);
+    setTurns([]);
+    await invokeToolTurn(
+      'audit_vendor_invoice',
+      BUILTIN_QUICK_APPS[0].prompt,
+      { invoiceId: 'INV-9042' },
+      catalog,
+    );
+  };
 
   const handleWidgetCallTool = useCallback(
     async (toolName: string, args: Record<string, unknown>): Promise<McpToolCallResult> => {
@@ -317,34 +481,70 @@ export function McpHostStudio() {
     ]);
   }, []);
 
-  const handlePromptSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = promptInput.trim();
+  const handleUpdateModelContext = useCallback((content: PendingContextItem[]) => {
+    if (!content || content.length === 0) {
+      setPendingContext([]);
+      return;
+    }
+    setPendingContext((prev) => [...prev, ...content].slice(-5));
+  }, []);
+
+  const runSlashOrPrompt = (rawText: string) => {
+    const raw = rawText.trim();
     if (!raw || loadingTool) return;
+    const contextSnapshot = pendingContext.length > 0 ? pendingContext.slice() : undefined;
     setPromptInput('');
+    setPendingContext([]);
+
     const lower = raw.toLowerCase();
-    if (lower.includes('cohort') || lower.includes('sql') || lower.includes('retention')) {
-      void invokeToolTurn('explore_retention_cohorts', raw, { segment: 'all' });
-    } else if (lower.includes('book') || lower.includes('slot') || lower.includes('schedule') || lower.includes('calendar')) {
-      void invokeToolTurn('schedule_review_slot', raw, {});
-    } else if (lower.includes('pr') || lower.includes('diff') || lower.includes('security')) {
-      void invokeToolTurn('review_pr_security_diff', raw, { prNumber: 42 });
-    } else if (lower.includes('schema') || lower.includes('build') || lower.includes('custom')) {
+    if (lower.startsWith('/builder') || lower.includes('schema') || lower.includes('custom')) {
       setWorkspaceTab('builder');
+      return;
+    }
+
+    const slashMatch = BUILTIN_QUICK_APPS.find((q) => lower.startsWith(q.slash));
+    if (slashMatch) {
+      void invokeToolTurn(
+        slashMatch.toolName,
+        slashMatch.prompt,
+        slashMatch.toolName === 'audit_vendor_invoice' ? { invoiceId: 'INV-9042' } : {},
+        undefined,
+        contextSnapshot,
+      );
+      return;
+    }
+
+    if (lower.includes('cohort') || lower.includes('sql') || lower.includes('retention')) {
+      void invokeToolTurn('explore_retention_cohorts', raw, { segment: 'all' }, undefined, contextSnapshot);
+    } else if (lower.includes('book') || lower.includes('slot') || lower.includes('schedule') || lower.includes('calendar')) {
+      void invokeToolTurn('schedule_review_slot', raw, {}, undefined, contextSnapshot);
+    } else if (lower.includes('pr') || lower.includes('diff') || lower.includes('security')) {
+      void invokeToolTurn('review_pr_security_diff', raw, { prNumber: 42 }, undefined, contextSnapshot);
     } else {
-      void invokeToolTurn('audit_vendor_invoice', raw, { invoiceId: 'INV-9042' });
+      void invokeToolTurn('audit_vendor_invoice', raw, { invoiceId: 'INV-9042' }, undefined, contextSnapshot);
     }
   };
 
+  const handlePromptSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    runSlashOrPrompt(promptInput);
+  };
+
   const handleResetSession = async () => {
-    await rpcPost('session/reset', {});
+    if (serverMode === 'builtin') {
+      await rpcPost('session/reset', {});
+    }
     setTurns([]);
     setWireEvents([]);
-    await invokeToolTurn(
-      'audit_vendor_invoice',
-      QUICK_APPS[0].prompt,
-      { invoiceId: 'INV-9042' },
-    );
+    setPendingContext([]);
+    setDockedFrameId(null);
+    if (serverMode === 'builtin') {
+      await invokeToolTurn(
+        'audit_vendor_invoice',
+        BUILTIN_QUICK_APPS[0].prompt,
+        { invoiceId: 'INV-9042' },
+      );
+    }
   };
 
   const handleMountCompiledWidget = (compiled: {
@@ -353,9 +553,17 @@ export function McpHostStudio() {
     html: string;
     permissions: string[];
     payload: Record<string, unknown>;
+    schema: Record<string, unknown>;
     layout: string;
   }) => {
     const frameId = `frame-custom-${Date.now().toString(36)}`;
+    const schemas: Record<string, Record<string, unknown>> = {
+      ...toolSchemasMap,
+    };
+    const primaryPerm = compiled.permissions[0];
+    if (primaryPerm && primaryPerm !== 'submit_schema_payload') {
+      schemas[primaryPerm] = compiled.schema;
+    }
     setTurns((prev) => [
       ...prev,
       {
@@ -369,6 +577,7 @@ export function McpHostStudio() {
           resourceUri: compiled.resourceUri,
           html: compiled.html,
           allowedTools: compiled.permissions,
+          toolSchemas: schemas,
           toolInput: {},
           toolResult: {
             content: [{ type: 'text', text: `Mounted ${compiled.resourceUri}` }],
@@ -383,6 +592,16 @@ export function McpHostStudio() {
     setWorkspaceTab('simulator');
   };
 
+  const dockedWidget = useMemo(() => {
+    if (!dockedFrameId) return undefined;
+    for (const turn of turns) {
+      if (turn.widget && turn.widget.frameId === dockedFrameId) {
+        return turn.widget;
+      }
+    }
+    return undefined;
+  }, [turns, dockedFrameId]);
+
   const activeWidget = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       const w = turns[i].widget;
@@ -394,6 +613,11 @@ export function McpHostStudio() {
   }, [turns, activeFrameId]);
 
   const activeFrameHandle = activeWidget ? frameRefs.current.get(activeWidget.frameId) : undefined;
+  const externalUiTools = useMemo(
+    () => tools.filter((t) => Boolean(normalizeToolUiMeta(t._meta).resourceUri)),
+    [tools],
+  );
+  const showSlashMenu = promptInput.startsWith('/');
 
   return (
     <div className="studio-shell" data-host-theme={themeName}>
@@ -505,25 +729,66 @@ export function McpHostStudio() {
             </div>
 
             <span className="ui-badge mono-num">
-              theme: {themeName} | {viewport}
+              {serverMode === 'external' ? 'external-mcp' : 'builtin-mcp'} | {themeName} | {viewport}
             </span>
           </div>
+
+          <form className="endpoint-bar" onSubmit={handleConnectExternal}>
+            <span className="ui-badge">
+              <PlugsConnected size={13} />
+              MCP Server
+            </span>
+            <input
+              aria-label="External HTTP MCP server URL"
+              className="ui-input mono-num"
+              style={{ flex: 1, minWidth: '180px', minHeight: '32px', padding: '4px 9px' }}
+              value={externalUrl}
+              onChange={(e) => setExternalUrl(e.target.value)}
+              placeholder="http://127.0.0.1:4180"
+            />
+            <button type="submit" className="ui-btn">
+              Connect Endpoint
+            </button>
+            {serverMode === 'external' && (
+              <button type="button" className="ui-btn" onClick={handleDisconnectExternal}>
+                Use Built-in Demo
+              </button>
+            )}
+            {externalError && (
+              <span className="ui-badge ui-badge-danger">{externalError}</span>
+            )}
+          </form>
 
           {workspaceTab === 'simulator' ? (
             <>
               <div className="launcher-strip">
-                {QUICK_APPS.map((app) => (
-                  <button
-                    key={app.toolName}
-                    type="button"
-                    className="ui-btn"
-                    disabled={Boolean(loadingTool)}
-                    onClick={() => void invokeToolTurn(app.toolName, app.prompt)}
-                  >
-                    {renderAppIcon(app.icon)}
-                    {app.label}
-                  </button>
-                ))}
+                {serverMode === 'builtin'
+                  ? BUILTIN_QUICK_APPS.map((app) => (
+                      <button
+                        key={app.toolName}
+                        type="button"
+                        className="ui-btn"
+                        disabled={Boolean(loadingTool)}
+                        onClick={() => void invokeToolTurn(app.toolName, app.prompt)}
+                      >
+                        {renderAppIcon(app.icon)}
+                        {app.label}
+                      </button>
+                    ))
+                  : externalUiTools.map((tool) => (
+                      <button
+                        key={tool.name}
+                        type="button"
+                        className="ui-btn"
+                        disabled={Boolean(loadingTool)}
+                        onClick={() =>
+                          void invokeToolTurn(tool.name, `Invoke ${tool.name} on external server`)
+                        }
+                      >
+                        <PlugsConnected size={14} />
+                        {tool.title ?? tool.name}
+                      </button>
+                    ))}
                 <button
                   type="button"
                   className="ui-btn"
@@ -545,60 +810,168 @@ export function McpHostStudio() {
                   }`}
                 >
                   <div className="chat-feed">
-                    {turns.map((turn) => (
-                      <article
-                        key={turn.id}
-                        className={`chat-msg ${turn.role === 'user' ? 'is-user' : ''}`}
-                      >
-                        <div className="chat-msg-head">
-                          <span style={{ fontWeight: 600 }}>
-                            {turn.role === 'user'
-                              ? 'User'
-                              : turn.role === 'assistant'
-                                ? 'MCP Host Agent'
-                                : 'System'}
-                          </span>
-                          <span className="mono-num">
-                            {turn.widget ? turn.widget.resourceUri : turn.timestamp.slice(11, 19)}
-                          </span>
-                        </div>
-                        <p className="chat-msg-body">{turn.text}</p>
-
-                        {turn.widget && (
-                          <div
-                            onFocus={() => setActiveFrameId(turn.widget!.frameId)}
-                            onMouseDown={() => setActiveFrameId(turn.widget!.frameId)}
-                          >
-                            <McpAppFrame
-                              ref={(handle) => {
-                                if (handle) {
-                                  frameRefs.current.set(turn.widget!.frameId, handle);
-                                } else {
-                                  frameRefs.current.delete(turn.widget!.frameId);
-                                }
-                              }}
-                              frameId={turn.widget.frameId}
-                              resourceUri={turn.widget.resourceUri}
-                              html={turn.widget.html}
-                              allowedTools={turn.widget.allowedTools}
-                              hostContext={hostContext}
-                              toolInput={turn.widget.toolInput}
-                              toolResult={turn.widget.toolResult}
-                              initialHeight={turn.widget.preferredHeight}
-                              prefersBorder={turn.widget.prefersBorder}
-                              onCallTool={handleWidgetCallTool}
-                              onMessage={handleWidgetMessage}
-                              onOpenLink={(url) => window.open(url, '_blank', 'noopener,noreferrer')}
-                              onTelemetry={appendTelemetry}
-                              title={`MCP App ${turn.widget.toolName}`}
-                            />
+                    {turns.map((turn) => {
+                      const isDocked = turn.widget && dockedFrameId === turn.widget.frameId;
+                      return (
+                        <article
+                          key={turn.id}
+                          className={`chat-msg ${turn.role === 'user' ? 'is-user' : ''}`}
+                        >
+                          <div className="chat-msg-head">
+                            <span style={{ fontWeight: 600 }}>
+                              {turn.role === 'user'
+                                ? 'User'
+                                : turn.role === 'assistant'
+                                  ? 'MCP Host Agent'
+                                  : 'System'}
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              {turn.widget && (
+                                <button
+                                  type="button"
+                                  className="ui-btn"
+                                  style={{ minHeight: '26px', padding: '0 8px' }}
+                                  onClick={() =>
+                                    setDockedFrameId((prev) =>
+                                      prev === turn.widget!.frameId ? null : turn.widget!.frameId,
+                                    )
+                                  }
+                                >
+                                  {isDocked ? <ArrowsInSimple size={13} /> : <SidebarSimple size={13} />}
+                                  {isDocked ? 'Return Inline' : 'Dock to Aux Pane'}
+                                </button>
+                              )}
+                              <span className="mono-num">
+                                {turn.widget ? turn.widget.resourceUri : turn.timestamp.slice(11, 19)}
+                              </span>
+                            </div>
                           </div>
-                        )}
-                      </article>
-                    ))}
+
+                          {turn.attachedContext && turn.attachedContext.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                              {turn.attachedContext.map((ctx, idx) => (
+                                <span key={idx} className="ui-badge ui-badge-ok">
+                                  Context: {ctx.type === 'text' ? (ctx.label ?? ctx.text.slice(0, 32)) : (ctx.title ?? ctx.uri)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          <p className="chat-msg-body">{turn.text}</p>
+
+                          {turn.widget && !isDocked && (
+                            <div
+                              onFocus={() => setActiveFrameId(turn.widget!.frameId)}
+                              onMouseDown={() => setActiveFrameId(turn.widget!.frameId)}
+                            >
+                              <McpAppFrame
+                                ref={(handle) => {
+                                  if (handle) {
+                                    frameRefs.current.set(turn.widget!.frameId, handle);
+                                  } else {
+                                    frameRefs.current.delete(turn.widget!.frameId);
+                                  }
+                                }}
+                                frameId={turn.widget.frameId}
+                                resourceUri={turn.widget.resourceUri}
+                                html={turn.widget.html}
+                                allowedTools={turn.widget.allowedTools}
+                                toolSchemas={turn.widget.toolSchemas ?? toolSchemasMap}
+                                hostContext={inlineHostContext}
+                                toolInput={turn.widget.toolInput}
+                                toolResult={turn.widget.toolResult}
+                                initialHeight={turn.widget.preferredHeight}
+                                prefersBorder={turn.widget.prefersBorder}
+                                onCallTool={handleWidgetCallTool}
+                                onMessage={handleWidgetMessage}
+                                onUpdateModelContext={handleUpdateModelContext}
+                                onOpenLink={(url) => window.open(url, '_blank', 'noopener,noreferrer')}
+                                onTelemetry={appendTelemetry}
+                                title={`MCP App ${turn.widget.toolName}`}
+                              />
+                            </div>
+                          )}
+
+                          {turn.widget && isDocked && (
+                            <div className="wire-row">
+                              <span style={{ fontSize: '12px', color: 'var(--host-muted)' }}>
+                                Widget docked in Aux Pane ({turn.widget.resourceUri}).
+                              </span>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
+
+              {pendingContext.length > 0 && (
+                <div className="context-tray" aria-label="Pending model context">
+                  <span style={{ fontSize: '11px', color: 'var(--host-muted)', fontWeight: 600 }}>
+                    Pending Context:
+                  </span>
+                  {pendingContext.map((item, idx) => {
+                    const label =
+                      item.type === 'text'
+                        ? (item.label ?? item.text.slice(0, 28))
+                        : (item.title ?? item.uri);
+                    return (
+                      <span
+                        key={idx}
+                        className="context-pill"
+                        title={item.type === 'text' ? item.text : item.uri}
+                      >
+                        {label}
+                        <button
+                          type="button"
+                          className="context-pill-remove"
+                          aria-label={`Remove ${label} context`}
+                          onClick={() =>
+                            setPendingContext((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          x
+                        </button>
+                      </span>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="ui-btn"
+                    style={{ minHeight: '24px', padding: '0 8px' }}
+                    onClick={() => setPendingContext([])}
+                  >
+                    Clear Context
+                  </button>
+                </div>
+              )}
+
+              {showSlashMenu && (
+                <div className="slash-menu" role="listbox" aria-label="Slash commands">
+                  {BUILTIN_QUICK_APPS.map((q) => (
+                    <button
+                      key={q.slash}
+                      type="button"
+                      className="ui-btn"
+                      style={{ minHeight: '28px' }}
+                      onClick={() => runSlashOrPrompt(q.slash)}
+                    >
+                      <span className="mono-num">{q.slash}</span>
+                      <span>{q.label}</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="ui-btn"
+                    style={{ minHeight: '28px' }}
+                    onClick={() => runSlashOrPrompt('/builder')}
+                  >
+                    <span className="mono-num">/builder</span>
+                    <span>Schema Builder</span>
+                  </button>
+                </div>
+              )}
 
               <form className="chat-composer" onSubmit={handlePromptSubmit}>
                 <label htmlFor="chat-prompt-input" className="ui-badge" style={{ borderStyle: 'dashed' }}>
@@ -608,7 +981,7 @@ export function McpHostStudio() {
                   id="chat-prompt-input"
                   className="ui-input"
                   style={{ flex: 1, minWidth: '180px' }}
-                  placeholder="Try: audit invoice, explore cohorts, schedule slot, or review PR"
+                  placeholder="Type / for commands, or try: audit invoice, explore cohorts, schedule slot"
                   value={promptInput}
                   onChange={(e) => setPromptInput(e.target.value)}
                 />
@@ -623,28 +996,86 @@ export function McpHostStudio() {
               </form>
             </>
           ) : (
-            <SchemaBuilderPanel onMountCompiled={handleMountCompiledWidget} />
+            <SchemaBuilderPanel
+              hostContext={inlineHostContext}
+              onCallTool={handleWidgetCallTool}
+              onTelemetry={appendTelemetry}
+              onMountCompiled={handleMountCompiledWidget}
+            />
           )}
         </section>
 
-        <WireInspectorPanel
-          events={wireEvents}
-          tools={tools}
-          hasActiveFrame={Boolean(activeWidget)}
-          activeResourceUri={activeWidget?.resourceUri}
-          activeNonce={activeFrameHandle?.getNonce()}
-          onClearEvents={() => setWireEvents([])}
-          onRunProbe={async (probe: SecurityProbeType) => {
-            if (!activeWidget) return;
-            const handle = frameRefs.current.get(activeWidget.frameId);
-            await handle?.runSecurityProbe(probe);
-          }}
-          onRunSandboxSelfTest={() => {
-            if (!activeWidget) return;
-            const handle = frameRefs.current.get(activeWidget.frameId);
-            handle?.triggerSandboxSelfTest();
-          }}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
+          {dockedWidget && (
+            <section className="aux-pane-card" aria-label="Docked Aux Pane">
+              <div className="aux-pane-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span className="ui-badge ui-badge-ok">Aux Pane</span>
+                  <span className="mono-num" style={{ fontSize: '12px', fontWeight: 600 }}>
+                    {dockedWidget.resourceUri}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="ui-btn"
+                  style={{ minHeight: '28px' }}
+                  onClick={() => setDockedFrameId(null)}
+                >
+                  <ArrowsInSimple size={14} />
+                  Return Inline
+                </button>
+              </div>
+              <div style={{ padding: '10px' }}>
+                <McpAppFrame
+                  ref={(handle) => {
+                    if (handle) {
+                      frameRefs.current.set(dockedWidget.frameId, handle);
+                    } else {
+                      frameRefs.current.delete(dockedWidget.frameId);
+                    }
+                  }}
+                  frameId={dockedWidget.frameId}
+                  resourceUri={dockedWidget.resourceUri}
+                  html={dockedWidget.html}
+                  allowedTools={dockedWidget.allowedTools}
+                  toolSchemas={dockedWidget.toolSchemas ?? toolSchemasMap}
+                  hostContext={auxHostContext}
+                  toolInput={dockedWidget.toolInput}
+                  toolResult={dockedWidget.toolResult}
+                  initialHeight={dockedWidget.preferredHeight}
+                  prefersBorder={dockedWidget.prefersBorder}
+                  onCallTool={handleWidgetCallTool}
+                  onMessage={handleWidgetMessage}
+                  onUpdateModelContext={handleUpdateModelContext}
+                  onOpenLink={(url) => window.open(url, '_blank', 'noopener,noreferrer')}
+                  onTelemetry={appendTelemetry}
+                  title={`Aux Pane ${dockedWidget.toolName}`}
+                />
+              </div>
+            </section>
+          )}
+
+          <WireInspectorPanel
+            events={wireEvents}
+            tools={tools}
+            hasActiveFrame={Boolean(activeWidget)}
+            activeResourceUri={activeWidget?.resourceUri}
+            activeNonce={activeFrameHandle?.getNonce()}
+            activeCspPolicy={activeFrameHandle?.getCspPolicy()}
+            activeHardenedSource={activeFrameHandle?.getHardenedSource()}
+            onClearEvents={() => setWireEvents([])}
+            onRunProbe={async (probe: SecurityProbeType) => {
+              if (!activeWidget) return;
+              const handle = frameRefs.current.get(activeWidget.frameId);
+              await handle?.runSecurityProbe(probe);
+            }}
+            onRunSandboxSelfTest={() => {
+              if (!activeWidget) return;
+              const handle = frameRefs.current.get(activeWidget.frameId);
+              handle?.triggerSandboxSelfTest();
+            }}
+          />
+        </div>
       </main>
     </div>
   );

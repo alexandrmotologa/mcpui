@@ -40,7 +40,10 @@ export function renderApprovalCardWidget(opts: CompileWidgetOptions): string {
     </div>
     <div class="mcp-footer">
       <span id="inv-feedback">Edit Inv Qty or Unit Price to recalculate 3-way match variance.</span>
-      <button id="btn-send-summary" type="button" class="mcp-btn">Send Summary to Chat</button>
+      <div class="mcp-actions">
+        <button id="btn-attach-inv" type="button" class="mcp-btn">Attach to Prompt</button>
+        <button id="btn-send-summary" type="button" class="mcp-btn">Send Summary to Chat</button>
+      </div>
     </div>
   `;
 
@@ -228,6 +231,19 @@ export function renderApprovalCardWidget(opts: CompileWidgetOptions): string {
         render();
       }).catch(function (err) {
         setBusy(false, 'Error: ' + err.message);
+      });
+    });
+
+    document.getElementById('btn-attach-inv').addEventListener('click', function () {
+      var totals = computeTotals();
+      app.updateModelContext([
+        {
+          type: 'text',
+          label: 'Invoice ' + (state.invoiceId || 'INV-9042'),
+          text: 'Vendor: ' + (state.vendor || '') + ' | Invoice Total: ' + fmtUsd(totals.invTotal) + ' | Variance: ' + fmtUsd(totals.variance) + ' | Status: ' + (state.status || 'REVIEW')
+        }
+      ]).then(function () {
+        document.getElementById('inv-feedback').textContent = 'Attached invoice summary to next chat prompt.';
       });
     });
 

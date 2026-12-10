@@ -43,7 +43,10 @@ export function renderSqlGridWidget(opts: CompileWidgetOptions): string {
     </div>
     <div class="mcp-footer">
       <span id="sql-feedback">Click a column header to sort or drill into a cohort.</span>
-      <button id="btn-share-sql" type="button" class="mcp-btn">Send Top Cohort to Chat</button>
+      <div class="mcp-actions">
+        <button id="btn-attach-sql" type="button" class="mcp-btn">Attach to Prompt</button>
+        <button id="btn-share-sql" type="button" class="mcp-btn">Send Top Cohort to Chat</button>
+      </div>
     </div>
   `;
 
@@ -194,6 +197,21 @@ export function renderSqlGridWidget(opts: CompileWidgetOptions): string {
         }
       }).catch(function (err) {
         document.getElementById('sql-feedback').textContent = 'Error: ' + err.message;
+      });
+    });
+
+    document.getElementById('btn-attach-sql').addEventListener('click', function () {
+      var rows = getFilteredRows();
+      var top = rows[0];
+      if (!top) return;
+      app.updateModelContext([
+        {
+          type: 'text',
+          label: 'Cohort ' + top.cohort,
+          text: 'Filtered cohort ' + top.cohort + ' (' + top.segment + '): ' + top.accounts + ' accounts, $' + Number(top.mrr).toLocaleString('en-US') + ' MRR, ' + top.d30Retention + '% D30 retention.'
+        }
+      ]).then(function () {
+        document.getElementById('sql-feedback').textContent = 'Attached ' + top.cohort + ' to next chat prompt.';
       });
     });
 
