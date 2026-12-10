@@ -1,0 +1,33 @@
+{
+  "name": "mcpui-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP Apps (ui://) Generative UI Compiler, Sandboxed postMessage Bridge & Host-Adaptive Widget Runtime",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "examples",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "build:packages": "npm run build -w @mtlg/mcpui-protocol -w @mtlg/mcpui-sdk -w @mtlg/mcpui-compiler -w @mtlg/mcpui-host-bridge -w @mtlg/mcpui-examples -w @mtlg/mcpui-cli",
+    "build:web": "npm run build -w @mtlg/mcpui-web",
+    "dev": "npm run dev -w @mtlg/mcpui-web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.0",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

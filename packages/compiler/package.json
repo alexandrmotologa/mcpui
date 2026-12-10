@@ -1,0 +1,31 @@
+{
+  "name": "@mtlg/mcpui-compiler",
+  "version": "0.1.0",
+  "description": "Zero-CDN JSON Schema to single-file HTML MCP App (ui://) compiler and security auditor",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mtlg/mcpui-protocol": "*",
+    "@mtlg/mcpui-sdk": "*"
+  },
+  "devDependencies": {
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2"
+  }
+}

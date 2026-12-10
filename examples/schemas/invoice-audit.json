@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Vendor Invoice Audit",
+  "description": "3-way PO, GRN, and Invoice reconciliation widget",
+  "type": "object",
+  "properties": {
+    "invoiceId": { "type": "string" },
+    "vendor": { "type": "string" },
+    "poNumber": { "type": "string" },
+    "grnNumber": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["DISCREPANCY_DETECTED", "APPROVED", "DISCREPANCY_FLAGGED"]
+    },
+    "lineItems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sku": { "type": "string" },
+          "description": { "type": "string" },
+          "poQty": { "type": "number" },
+          "grnQty": { "type": "number" },
+          "invoiceQty": { "type": "number" },
+          "unitPrice": { "type": "number" }
+        }
+      }
+    }
+  }
+}

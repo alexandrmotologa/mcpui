@@ -1,0 +1,35 @@
+{
+  "name": "@mtlg/mcpui-cli",
+  "version": "0.1.0",
+  "description": "CLI compiler, security auditor, local preview host, and MCP endpoint inspector for ui:// MCP Apps",
+  "type": "module",
+  "bin": {
+    "mcpui": "./dist/bin.js"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts src/bin.ts --format esm,cjs --dts --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mtlg/mcpui-compiler": "*",
+    "@mtlg/mcpui-protocol": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2"
+  }
+}
