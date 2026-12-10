@@ -240,6 +240,11 @@ table.mcp-table {
   gap: 8px;
 }
 .mcp-hidden { display: none !important; }
+@media (max-width: 480px) {
+  .mcp-root { padding: 10px; gap: 10px; }
+  .mcp-status-banner > .mcp-input { min-width: 0 !important; width: 100%; flex: 1 1 100%; }
+  .mcp-actions { width: 100%; justify-content: flex-start; }
+}
 `;
 
 export function wrapWidgetHtml(options: {

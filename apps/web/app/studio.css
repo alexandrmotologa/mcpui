@@ -423,6 +423,18 @@
   gap: 8px;
 }
 
+.endpoint-input {
+  flex: 1 1 200px;
+  min-width: 180px;
+  min-height: 32px;
+  padding: 4px 9px;
+}
+
+.prompt-input {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
 .context-tray {
   padding: 8px 14px;
   border-top: 1px solid var(--host-border);
@@ -520,5 +532,24 @@
   }
   .host-stage-outer {
     padding: 8px;
+  }
+}
+
+@media (max-width: 560px) {
+  .endpoint-input,
+  .prompt-input {
+    min-width: 0;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  .probe-grid {
+    grid-template-columns: 1fr;
+  }
+  .panel-head,
+  .aux-pane-head {
+    padding: 10px 12px;
+  }
+  .ui-btn {
+    padding: 0 9px;
   }
 }

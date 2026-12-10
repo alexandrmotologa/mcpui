@@ -449,9 +449,15 @@ export function McpHostStudio() {
 
   const handleWidgetCallTool = useCallback(
     async (toolName: string, args: Record<string, unknown>): Promise<McpToolCallResult> => {
+      const isKnownTool = tools.some((t) => t.name === toolName);
+      const targetName =
+        serverMode === 'builtin' && !isKnownTool ? 'submit_schema_payload' : toolName;
+      const targetArgs =
+        serverMode === 'builtin' && !isKnownTool ? { _customTool: toolName, ...args } : args;
+
       const res = await rpcPost<McpToolCallResult>('tools/call', {
-        name: toolName,
-        arguments: args,
+        name: targetName,
+        arguments: targetArgs,
       });
 
       const summary = res.content?.map((c) => c.text).join(' ') ?? `Completed ${toolName}`;
@@ -466,7 +472,7 @@ export function McpHostStudio() {
       ]);
       return res;
     },
-    [rpcPost],
+    [rpcPost, tools, serverMode],
   );
 
   const handleWidgetMessage = useCallback((text: string) => {
@@ -499,6 +505,19 @@ export function McpHostStudio() {
     const lower = raw.toLowerCase();
     if (lower.startsWith('/builder') || lower.includes('schema') || lower.includes('custom')) {
       setWorkspaceTab('builder');
+      return;
+    }
+
+    if (serverMode === 'external') {
+      const matchedExt =
+        externalUiTools.find(
+          (t) =>
+            lower.includes(t.name.toLowerCase()) ||
+            (t.title && lower.includes(t.title.toLowerCase())),
+        ) ?? externalUiTools[0];
+      if (matchedExt) {
+        void invokeToolTurn(matchedExt.name, raw, {}, undefined, contextSnapshot);
+      }
       return;
     }
 
@@ -740,8 +759,7 @@ export function McpHostStudio() {
             </span>
             <input
               aria-label="External HTTP MCP server URL"
-              className="ui-input mono-num"
-              style={{ flex: 1, minWidth: '180px', minHeight: '32px', padding: '4px 9px' }}
+              className="ui-input mono-num endpoint-input"
               value={externalUrl}
               onChange={(e) => setExternalUrl(e.target.value)}
               placeholder="http://127.0.0.1:4180"
@@ -979,8 +997,7 @@ export function McpHostStudio() {
                 </label>
                 <input
                   id="chat-prompt-input"
-                  className="ui-input"
-                  style={{ flex: 1, minWidth: '180px' }}
+                  className="ui-input prompt-input"
                   placeholder="Type / for commands, or try: audit invoice, explore cohorts, schedule slot"
                   value={promptInput}
                   onChange={(e) => setPromptInput(e.target.value)}

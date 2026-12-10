@@ -427,6 +427,9 @@ export class StatefulMcpAppServer {
       }
 
       case 'flag_discrepancy': {
+        if (Array.isArray(args.lineItems)) {
+          this.state.invoice.lineItems = args.lineItems as McpSessionState['invoice']['lineItems'];
+        }
         this.state.invoice.status = 'DISCREPANCY_FLAGGED';
         this.state.invoice.auditNote = String(args.reason ?? 'Discrepancy flagged');
         const variance = Number(args.varianceAmount ?? 0);
