@@ -189,7 +189,7 @@ Next.js App Router + React 19 studio deployed on Vercel with zero mocked behavio
 ## 6. Directory Structure
 
 ```text
-B:\workgit\mcpui\
+mcpui/
 ├── packages/
 │   ├── protocol/                    # ui:// spec types, JSON-RPC messages, Zod schemas, CSP & security guards
 │   ├── sdk/                         # Browser widget runtime & host CSS token sync
